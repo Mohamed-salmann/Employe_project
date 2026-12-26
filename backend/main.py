@@ -8,6 +8,9 @@ Routes
 * ``GET  /api/jobs`` / ``/api/jobs/{id}`` / ``DELETE /api/jobs/{id}``
 * ``GET  /api/jobs/{id}/tracks``           -> tracked employees with PPE + compliance results
 * ``GET  /api/jobs/{id}/report``           -> standalone HTML compliance report
+* ``GET  /api/sop/sections``               -> checks of the attached SOP (sections A, B, C)
+* ``GET  /api/jobs/{id}/sop``              -> VideoChat3 SOP analysis: steps, alerts, evidence
+* ``PUT  /api/jobs/{id}/sop/steps/{check}/verification`` -> external confirmation of a step
 * ``GET  /api/dashboard``                  -> aggregate dashboard payload (optional ``job_id``)
 * ``GET  /api/alerts`` / ``/api/alerts/{id}`` -> deduplicated PPE violation incidents
 * ``PATCH /api/alerts/{id}/review``        -> review workflow (pending/confirmed/dismissed + notes)
@@ -26,7 +29,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -44,6 +47,7 @@ from models import (
     PPE_ITEM_LABELS,
     PPE_ITEM_ORDER,
     REVIEW_STATUSES,
+    SopAnalysis,
     SopRule,
     TrackPPEResult,
     UploadedVideo,
@@ -58,6 +62,7 @@ from services.alert_manager import (
 )
 from services.ppe_detector import PPE_ITEMS
 from services.report_generator import ReportGenerator
+from services.sop_catalog import SECTIONS, SOP_DOCUMENT, get_section
 from services.sop_compliance import ensure_default_sop
 from services.video_processor import (
     SUPPORTED_VIDEO_EXTENSIONS,
@@ -178,6 +183,15 @@ class ReviewPayload(BaseModel):
         if cleaned not in REVIEW_STATUSES:
             raise ValueError(f"review_status must be one of: {', '.join(REVIEW_STATUSES)}")
         return cleaned
+
+
+class StepVerificationPayload(BaseModel):
+    """External confirmation of a step; ``status: null`` withdraws it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["COMPLIANT", "NON_COMPLIANT"] | None
+    note: str | None = Field(default=None, max_length=1000)
 
 
 # ---------------------------------------------------------------------- serializers
@@ -393,6 +407,10 @@ def create_app(
         _recover_interrupted_jobs(db)
         if start_worker:
             service.start()
+            with db.session() as session:
+                waiting = list(session.scalars(select(Job.id).where(Job.status == "queued").order_by(Job.created_at)))
+            for job_id in waiting:  # uploaded but not started before the last shutdown
+                service.submit(job_id)
         try:
             yield
         finally:
@@ -507,7 +525,9 @@ def create_app(
 
     # ---------------------------------------------------------------- uploads
     @app.post("/api/videos/upload", status_code=202)
-    def upload_video(file: UploadFile = File(...)) -> dict[str, Any]:
+    def upload_video(file: UploadFile = File(...), sop_section: str | None = Form(default=None)) -> dict[str, Any]:
+        # Without a section the upload runs the PPE pipeline, as before.
+        section = get_section(sop_section) if sop_section and sop_section.strip() else None
         original = (file.filename or "").strip()
         if not original:
             raise HTTPException(status_code=400, detail="Uploaded file is missing a filename")
@@ -587,6 +607,9 @@ def create_app(
         with db.session() as session:
             session.add(job)
             session.add(video)
+            if section is not None:
+                session.flush()
+                session.add(SopAnalysis(job_id=job_id, section_id=section.id))
             session.commit()
             payload = serialize_job(get_job_or_404(session, job_id), alerts_count=0)
 
@@ -657,6 +680,35 @@ def create_app(
                 raise HTTPException(status_code=500, detail=f"Could not generate report: {exc}") from exc
         return FileResponse(str(html_path), media_type="text/html", filename=f"ppe_report_{job_id}.html")
 
+    # ------------------------------------------------- SOP procedure analysis
+    @app.get("/api/sop/sections")
+    def list_sections() -> dict[str, Any]:
+        return {"document": SOP_DOCUMENT, "sections": [s.to_dict() for s in SECTIONS.values()]}
+
+    def sop_payload_or_404(job_id: str) -> dict[str, Any]:
+        payload = pipeline.sop_analyzer.payload(job_id, media_url)
+        if payload is None:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' has no SOP analysis")
+        return payload
+
+    @app.get("/api/jobs/{job_id}/sop")
+    def get_sop_analysis(job_id: str) -> dict[str, Any]:
+        return sop_payload_or_404(job_id)
+
+    @app.put("/api/jobs/{job_id}/sop/steps/{check_id}/verification")
+    def verify_sop_step(job_id: str, check_id: str, payload: StepVerificationPayload) -> dict[str, Any]:
+        if not pipeline.sop_analyzer.verify_step(job_id, check_id, payload.status, _clean_optional(payload.note, 1000)):
+            raise HTTPException(status_code=404, detail=f"SOP step '{check_id}' not found for job '{job_id}'")
+        return sop_payload_or_404(job_id)
+
+    @app.patch("/api/jobs/{job_id}/sop/alerts/{alert_id}/review")
+    def review_sop_alert(job_id: str, alert_id: int, payload: ReviewPayload) -> dict[str, Any]:
+        current = sop_payload_or_404(job_id)
+        if alert_id not in {alert["id"] for alert in current["alerts"]}:
+            raise HTTPException(status_code=404, detail=f"SOP alert {alert_id} not found for job '{job_id}'")
+        pipeline.sop_analyzer.review_alert(alert_id, payload.review_status, _clean_optional(payload.review_notes, 2000))
+        return sop_payload_or_404(job_id)
+
     # --------------------------------------------------------------- dashboard
     @app.get("/api/dashboard")
     def dashboard(job_id: str | None = Query(default=None)) -> dict[str, Any]:
@@ -725,6 +777,11 @@ def create_app(
                     break
         tracks = tracks_payload(tracks_job_id) if tracks_job_id else []
 
+        # SOP result of the selected job, or the most recent one for "all videos".
+        with db.session() as session:
+            sop_jobs = set(session.scalars(select(SopAnalysis.job_id)).all())
+        sop_job_id = next((j.id for j in scoped if j.id in sop_jobs), None)
+
         return {
             "scope": job_id or "all",
             "generated_at": utc_iso(utcnow()),
@@ -736,6 +793,7 @@ def create_app(
             "processed_video": processed_video,
             "tracks": tracks,
             "tracks_job_id": tracks_job_id,
+            "sop": pipeline.sop_analyzer.payload(sop_job_id, media_url) if sop_job_id else None,
             "videochat": settings.public_meta().get("videochat"),
         }
 
@@ -963,6 +1021,9 @@ def _recover_interrupted_jobs(db: Database) -> None:
                 job.stage = "Failed"
                 job.error = "Processing was interrupted by a server restart. Please upload the video again."
                 job.completed_at = utcnow()
+                analysis = session.get(SopAnalysis, job.id)
+                if analysis is not None:
+                    analysis.status, analysis.error = "failed", job.error
             if stale:
                 session.commit()
                 logger.warning("Marked %d interrupted job(s) as failed after restart", len(stale))

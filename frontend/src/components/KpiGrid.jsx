@@ -12,7 +12,7 @@ export default function KpiGrid({ totals }) {
       <div className="kpi-card kpi-total">
         <div className="kpi-icon"><Users size={22} /></div>
         <div className="kpi-content">
-          <div className="kpi-label">Employees Tracked</div>
+          <div className="kpi-label">Employees tracked</div>
           <div className="kpi-value">{Number(totals.total_employees || 0).toLocaleString()}</div>
           <div className="kpi-sub">
             {completed}/{scopeJobs} video{scopeJobs === 1 ? '' : 's'} processed
@@ -32,7 +32,7 @@ export default function KpiGrid({ totals }) {
       <div className="kpi-card kpi-violation">
         <div className="kpi-icon"><ShieldAlert size={22} /></div>
         <div className="kpi-content">
-          <div className="kpi-label">Employees With Violations</div>
+          <div className="kpi-label">With violations</div>
           <div className="kpi-value">{Number(totals.employees_with_violations || 0).toLocaleString()}</div>
           <div className="kpi-sub">{totals.alert_count || 0} incident alert{totals.alert_count === 1 ? '' : 's'}</div>
         </div>
@@ -50,7 +50,7 @@ export default function KpiGrid({ totals }) {
       <div className="kpi-card kpi-alerts">
         <div className="kpi-icon"><Bell size={22} /></div>
         <div className="kpi-content">
-          <div className="kpi-label">Pending Review</div>
+          <div className="kpi-label">Pending review</div>
           <div className="kpi-value">{Number(totals.pending_review_count || 0).toLocaleString()}</div>
           <div className="kpi-sub">{totals.alert_count || 0} total alerts</div>
         </div>
@@ -59,10 +59,15 @@ export default function KpiGrid({ totals }) {
       <div className="kpi-card kpi-items">
         <div className="kpi-icon"><Clock size={22} /></div>
         <div className="kpi-content">
-          <div className="kpi-label">PPE Violations By Item</div>
-          <div className="kpi-value">
-            {PPE_ITEMS.map((item) => `${ppeLabel(item)}: ${Number(items[item] || 0)}`).join(' · ')}
-          </div>
+          <div className="kpi-label">Violations by item</div>
+          <dl className="kpi-items-list">
+            {PPE_ITEMS.map((item) => (
+              <div key={item}>
+                <dt>{ppeLabel(item).replace('Safety ', '')}</dt>
+                <dd>{Number(items[item] || 0)}</dd>
+              </div>
+            ))}
+          </dl>
           <div className="kpi-sub">
             {Number(totals.frames_processed || 0).toLocaleString()} / {Number(totals.frames_total || 0).toLocaleString()} frames
           </div>

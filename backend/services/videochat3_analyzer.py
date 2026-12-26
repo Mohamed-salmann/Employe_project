@@ -19,9 +19,11 @@ Backends
     not ready). Response text may be in ``text``, ``analysis``, ``result``,
     ``output``, ``response``, ``choices[0].message.content`` or ``content``.
 ``local``
-    Loads the pretrained model locally with ``transformers`` (lazy, slow without
-    a GPU). Missing dependencies / weights are reported as ``unavailable``;
-    runtime inference failures are reported as ``error``.
+    Runs the pretrained model on this machine: the converted OpenVINO build when
+    it is installed (``scripts/convert_videochat3.py``), otherwise the original
+    checkpoint through ``transformers`` (needs CUDA or ~10 GB of free RAM).
+    Missing dependencies / weights are reported as ``unavailable``; runtime
+    inference failures are reported as ``error``.
 ``mock``
     Explicit test/demo placeholder that is clearly labelled ``mock``. It is
     never presented as real VideoChat3-4B inference.
@@ -37,12 +39,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from services.videochat3_openvino import fit_size, model_files_missing
 from utils import utc_iso, utcnow
 
 logger = logging.getLogger(__name__)
@@ -272,6 +276,8 @@ class VideoChat3Analyzer:
         device_map: str = "auto",
         torch_dtype: str = "auto",
         local_runner: LOCAL_RUNNER | None = None,
+        model_dir: str | Path | None = None,
+        device: str = "AUTO",
     ) -> None:
         backend = (backend or "disabled").strip().lower()
         if backend not in {"disabled", "http", "local", "mock"}:
@@ -285,6 +291,8 @@ class VideoChat3Analyzer:
         self.device_map = device_map
         self.torch_dtype = torch_dtype
         self._local_runner = local_runner
+        self.model_dir = Path(model_dir) if model_dir else None
+        self.device = device
         self._model: Any = None
         self._processor: Any = None
         self._lock = threading.Lock()
@@ -300,6 +308,8 @@ class VideoChat3Analyzer:
             max_new_tokens=settings.videochat_max_new_tokens,
             device_map=settings.videochat_device_map,
             torch_dtype=settings.videochat_torch_dtype,
+            model_dir=settings.videochat_model_dir,
+            device=settings.videochat_device,
         )
 
     @property
@@ -477,6 +487,8 @@ class VideoChat3Analyzer:
                 raise _InferenceFailureError("VideoChat3 local runner returned an empty response.")
             return raw
         try:
+            if self.model_dir is not None and not model_files_missing(self.model_dir):
+                return self._run_openvino(clip_path, prompt)
             return self._run_local_model(clip_path, prompt)
         except Exception as exc:
             raise self._map_local_error(exc) from exc
@@ -493,16 +505,44 @@ class VideoChat3Analyzer:
             return _BackendUnavailableError(f"VideoChat3-4B local weights/dependencies unavailable: {_short_error(exc)}")
         return _InferenceFailureError(f"VideoChat3-4B local inference failed: {_short_error(exc)}")
 
+    def _run_openvino(self, clip_path: Path, prompt: str) -> str:
+        """Clip analysis with the process-wide OpenVINO model shared with SOP analysis."""
+        import cv2
+        import numpy as np
+
+        from services.hdr_video import sample_frames
+        from services.sop_analysis import get_runtime
+
+        frames = list(sample_frames(clip_path, fps=2.0))[:16]
+        if not frames:
+            raise _InferenceFailureError("No decodable frames in the incident clip.")
+        runtime = get_runtime(self.model_dir, self.device)
+        height, width = frames[0].image.shape[:2]
+        size = fit_size(width, height, 260)
+        images = np.stack([cv2.resize(f.image, size, interpolation=cv2.INTER_AREA) for f in frames])
+        with runtime.session(images, [f.timestamp_sec for f in frames]) as video:
+            return video.generate(prompt, max_new_tokens=self.max_new_tokens)
+
     def _load_local_model(self) -> None:
         if self._model is not None and self._processor is not None:
             return
         try:
-            from transformers import AutoModelForCausalLM, AutoProcessor
+            from transformers import AutoConfig, AutoModelForCausalLM, AutoProcessor
+            from transformers.utils.import_utils import is_flash_attn_2_available
         except Exception as exc:
             raise _BackendUnavailableError(f"transformers is required for the local backend: {exc}") from exc
         logger.info("Loading VideoChat3-4B model %s (this can take a while)", self.model_id)
+        for stream in (sys.stdout, sys.stderr):
+            # The model code prints emoji on import, which crashes cp1252 consoles.
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
+        config = AutoConfig.from_pretrained(self.model_id, trust_remote_code=True)
+        if not is_flash_attn_2_available():
+            # The checkpoint hard-codes flash attention for its vision tower.
+            config.vision_config.attn_impl = "sdpa"
         model = AutoModelForCausalLM.from_pretrained(
             self.model_id,
+            config=config,
             torch_dtype=self.torch_dtype,
             device_map=self.device_map,
             trust_remote_code=True,

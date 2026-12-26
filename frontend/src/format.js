@@ -69,6 +69,35 @@ export function complianceTone(status) {
   }
 }
 
+export function sopStatusTone(status) {
+  switch (status) {
+    case 'COMPLIANT':
+      return 'ok'
+    case 'NON_COMPLIANT':
+    case 'FAILED':
+      return 'danger'
+    case 'NOT_VERIFIABLE':
+      return 'warn'
+    default:
+      return 'muted'
+  }
+}
+
+export function sopStatusLabel(status) {
+  switch (status) {
+    case 'COMPLIANT':
+      return 'Compliant'
+    case 'NON_COMPLIANT':
+      return 'Non-compliant'
+    case 'NOT_VERIFIABLE':
+      return 'Not verifiable'
+    case 'FAILED':
+      return 'Failed'
+    default:
+      return 'Pending'
+  }
+}
+
 export function jobStatusTone(status) {
   switch (status) {
     case 'completed':
@@ -173,13 +202,13 @@ export function videoChatMeta(videochat) {
 export function backendLabel(meta) {
   const vc = meta?.videochat
   if (!vc) return { tone: 'muted', label: 'VideoChat3: …' }
-  if (vc.backend === 'local') return { tone: 'ok', label: `VideoChat3: local · ${shortModel(vc.model_id)}` }
+  if (vc.backend === 'local') return { tone: 'ok', label: `${shortModel(vc.model_id)} on this computer` }
   if (vc.backend === 'http') {
     return vc.http_configured
       ? { tone: 'ok', label: `VideoChat3: HTTP · ${shortModel(vc.model_id)}` }
       : { tone: 'warn', label: 'VideoChat3: HTTP endpoint missing' }
   }
-  return { tone: 'muted', label: 'VideoChat3: disabled (supplementary only)' }
+  return { tone: 'warn', label: vc.sop_analysis_ready ? 'VideoChat3: disabled for PPE alerts' : 'VideoChat3: model not installed' }
 }
 
 export function shortModel(modelId) {

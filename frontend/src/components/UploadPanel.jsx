@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, FileVideo, ShieldAlert, Upload, X } from 'lucide-react'
-import { uploadVideo } from '../api.js'
+import { apiGet, uploadVideo } from '../api.js'
 import { formatBytes } from '../format.js'
 
 const ALLOWED = ['.mp4', '.avi', '.mov']
 
 export default function UploadPanel({ meta, onUploaded }) {
   const [file, setFile] = useState(null)
+  const [analysis, setAnalysis] = useState('')
+  const [sections, setSections] = useState([])
   const [dragOver, setDragOver] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -14,6 +16,18 @@ export default function UploadPanel({ meta, onUploaded }) {
   const [notice, setNotice] = useState('')
   const inputRef = useRef(null)
   const maxMb = meta?.max_upload_mb ?? 500
+
+  useEffect(() => {
+    apiGet('/api/sop/sections')
+      .then((data) => setSections(data.sections || []))
+      .catch((err) =>
+        setError(
+          err.status === 404
+            ? 'SOP sections are unavailable: the running backend is an older version. Restart it, then reload this page.'
+            : err.message || 'Could not load the SOP sections',
+        ),
+      )
+  }, [])
 
   const chooseFile = (selected) => {
     setError('')
@@ -44,14 +58,14 @@ export default function UploadPanel({ meta, onUploaded }) {
 
   const submit = async (event) => {
     event.preventDefault()
-    if (!file || uploading) return
+    if (!file || !analysis || uploading) return
     setUploading(true)
     setProgress(0)
     setError('')
     setNotice('')
     try {
-      const job = await uploadVideo(file, setProgress)
-      setNotice(`Queued ${job.original_filename} (job ${job.id}) — PPE analysis started.`)
+      const job = await uploadVideo(file, setProgress, analysis === 'PPE' ? '' : analysis)
+      setNotice(`Queued ${job.original_filename} (job ${job.id}) — ${analysis === 'PPE' ? 'PPE' : `SOP section ${analysis}`} analysis started.`)
       setFile(null)
       setProgress(0)
       if (inputRef.current) inputRef.current.value = ''
@@ -70,8 +84,6 @@ export default function UploadPanel({ meta, onUploaded }) {
     chooseFile(event.dataTransfer?.files?.[0])
   }
 
-  const metaParts = meta ? [meta.supported_video_extensions?.join(' / ') || '.mp4 / .avi / .mov', `up to ${maxMb} MB`] : []
-
   return (
     <section className="panel upload-panel">
       <div className="panel-header">
@@ -80,7 +92,7 @@ export default function UploadPanel({ meta, onUploaded }) {
             <Upload size={18} /> Upload Employee Video
           </h2>
           <p className="panel-sub">
-            {metaParts.join(' · ')}. Employee pose detection, ByteTrack tracking, PPE detection and SOP evaluation run automatically.
+            Choose the SOP section the video shows, or run the PPE detector. Up to {maxMb} MB.
           </p>
         </div>
       </div>
@@ -131,11 +143,28 @@ export default function UploadPanel({ meta, onUploaded }) {
               <Upload size={24} />
             </div>
             <strong>Drop an employee video here, or click to browse</strong>
-            <span>MP4, AVI or MOV · the annotated compliance video appears below</span>
+            <span>MP4, AVI or MOV</span>
           </div>
         )}
 
-        <button type="submit" className="btn btn-primary upload-btn" disabled={!file || uploading}>
+        <label className="field">
+          <span>Compare with</span>
+          <select value={analysis} onChange={(event) => setAnalysis(event.target.value)} disabled={uploading} required>
+            <option value="" disabled>Choose an SOP section</option>
+            {sections.map((section) => (
+              <option key={section.id} value={section.id}>{section.label}</option>
+            ))}
+            <option value="PPE">PPE detection only (mask, gloves, helmet, goggles)</option>
+          </select>
+        </label>
+
+        {analysis && analysis !== 'PPE' && meta && !meta.videochat?.sop_analysis_ready && (
+          <div className="inline-error" role="alert">
+            VideoChat3-4B is not installed yet. Run python scripts/convert_videochat3.py in the backend folder, then restart the backend.
+          </div>
+        )}
+
+        <button type="submit" className="btn btn-primary upload-btn" disabled={!file || !analysis || uploading}>
           {uploading ? `Uploading ${progress}%…` : 'Upload & analyse'}
         </button>
 
@@ -161,7 +190,7 @@ export default function UploadPanel({ meta, onUploaded }) {
 
         <p className="footnote">
           <ShieldAlert size={14} />
-          PPE detection and SOP rules are authoritative. VideoChat3-4B is supplementary and never overrides a detection or rule decision.
+          SOP sections are analysed by VideoChat3-4B on this computer. In PPE analysis it only adds context to detector alerts.
         </p>
       </form>
     </section>

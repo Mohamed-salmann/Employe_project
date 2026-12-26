@@ -49,6 +49,7 @@ from services.alert_manager import (
 )
 from services.employee_detector import EmployeeDetection, get_employee_detector
 from services.employee_tracker import EmployeeTracker
+from services.hdr_video import is_hdr
 from services.ppe_detector import (
     EmployeePPEAssessment,
     PPE_ITEMS,
@@ -57,6 +58,7 @@ from services.ppe_detector import (
     get_ppe_detector,
 )
 from services.report_generator import ReportGenerator
+from services.sop_analysis import SopAnalyzer
 from services.sop_compliance import (
     ComplianceAggregator,
     FrameComplianceResult,
@@ -97,6 +99,7 @@ class VideoPipeline:
         tracker_factory: Callable[[float], EmployeeTracker] | None = None,
         videochat_analyzer: Any | None = None,
         report_generator: ReportGenerator | None = None,
+        sop_runtime: Any | None = None,
         progress_interval_sec: float = 0.4,
         main_progress_share: float = 0.86,
     ) -> None:
@@ -114,6 +117,7 @@ class VideoPipeline:
         self._tracker_factory = tracker_factory
         self._analyzer = videochat_analyzer
         self._report_generator = report_generator
+        self.sop_analyzer = SopAnalyzer(self.db.SessionLocal, settings, runtime=sop_runtime)
         self.progress_interval_sec = max(0.05, float(progress_interval_sec))
         self.main_progress_share = float(min(0.95, max(0.3, main_progress_share)))
 
@@ -439,6 +443,11 @@ class VideoPipeline:
                 else:
                     preview_rel = None
 
+            is_sop_job = self.sop_analyzer.section_for(job_id) is not None
+            if not is_sop_job and preview_abs is not None and is_hdr(source_path):
+                source_path = Path(preview_abs)
+                meta = VideoProcessor.probe(source_path)
+
             self._patch_job(
                 job_id,
                 width=meta.width,
@@ -449,6 +458,9 @@ class VideoPipeline:
                 progress=0.04,
                 stage="Loading models and SOP rules",
             )
+
+            if is_sop_job:
+                return self._process_sop_job(job_id, source_path, job_dir, meta, preview_rel, started_perf)
 
             # Load / validate components before writing any output video.
             employee_detector = self._get_employee_detector()
@@ -726,6 +738,37 @@ class VideoPipeline:
                 writer.abort()
             self._mark_failed(job_id, exc)
             return False
+
+
+    # --------------------------------------------------------- SOP (VideoChat3)
+    def _process_sop_job(
+        self, job_id: str, source_path: Path, job_dir: Path, meta: Any, preview_rel: str | None, started_perf: float
+    ) -> bool:
+        """Evaluate the video against the SOP section chosen at upload time."""
+
+        def report(fraction: float, stage: str) -> None:
+            self._patch_job(
+                job_id,
+                progress=round(0.04 + 0.95 * fraction, 4),
+                stage=stage,
+                current_frame=int(meta.frame_count * fraction),
+                processed_frames=int(meta.frame_count * fraction),
+            )
+
+        self.sop_analyzer.run(job_id, source_path, job_dir, meta.duration_sec, report)
+        self._patch_job(
+            job_id,
+            status="completed",
+            stage="Completed",
+            progress=1.0,
+            processed_frames=meta.frame_count,
+            current_frame=meta.frame_count,
+            processed_path=preview_rel,
+            error=None,
+            completed_at=utcnow(),
+        )
+        logger.info("SOP job %s completed in %.1fs", job_id, time.perf_counter() - started_perf)
+        return True
 
 
 # ------------------------------------------------------------------- job queue

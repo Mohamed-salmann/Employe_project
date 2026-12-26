@@ -14,6 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 DEFAULT_MODELS_DIR = BACKEND_DIR / "models"
 DEFAULT_EMPLOYEE_MODEL = "yolo11n-pose.pt"
 DEFAULT_PPE_MODEL = "ppe_yolov8n.pt"
+DEFAULT_VIDEOCHAT_DIR = "videochat3-4b-openvino"
 SUPPORTED_VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov")
 
 
@@ -97,6 +98,13 @@ class Settings:
     videochat_max_clip_sec: float = 6.0
     videochat_clip_lead_sec: float = 0.75
     videochat_clip_tail_sec: float = 0.75
+    videochat_model_dir: Path | None = None  # converted OpenVINO build (scripts/convert_videochat3.py)
+    videochat_device: str = "AUTO"  # AUTO (Intel GPU, else CPU) | CPU | GPU
+
+    # ------------------------------------------------------ SOP video analysis
+    sop_sample_fps: float = 1.6
+    sop_segment_frames: int = 16
+    sop_tokens_per_clip: int = 260  # image detail per 4-frame clip
 
     # ---------------------------------------------------------------- server
     cors_origins: list[str] = field(default_factory=list)
@@ -129,9 +137,12 @@ class Settings:
             )
         self.frontend_dir = Path(self.frontend_dir).expanduser().resolve()
 
+        self.videochat_model_dir = Path(self.videochat_model_dir or self.models_dir / DEFAULT_VIDEOCHAT_DIR).expanduser().resolve()
         self.videochat_backend = (self.videochat_backend or "disabled").strip().lower()
+        if self.videochat_backend == "auto":
+            self.videochat_backend = "local" if self.videochat_installed else "disabled"
         if self.videochat_backend not in {"disabled", "http", "local", "mock"}:
-            raise ValueError("PPE_VIDEOCHAT3_BACKEND must be one of: disabled, http, local, mock")
+            raise ValueError("PPE_VIDEOCHAT3_BACKEND must be one of: auto, disabled, http, local, mock")
         self.frame_stride = max(1, int(self.frame_stride))
         self.videochat_max_clip_sec = max(1.0, float(self.videochat_max_clip_sec))
         self.violation_confirm_frames = max(1, int(self.violation_confirm_frames))
@@ -150,6 +161,13 @@ class Settings:
     @property
     def sqlalchemy_url(self) -> str:
         return f"sqlite:///{self.db_path.as_posix()}"
+
+    @property
+    def videochat_installed(self) -> bool:
+        """True when the converted VideoChat3 model is complete on disk."""
+        from services.videochat3_openvino import model_files_missing
+
+        return not model_files_missing(self.videochat_model_dir)
 
     @property
     def videochat_enabled(self) -> bool:
@@ -175,6 +193,7 @@ class Settings:
                 "enabled": self.videochat_enabled,
                 "real_inference": self.videochat_real_inference,
                 "mock": self.videochat_backend == "mock",
+                "sop_analysis_ready": self.videochat_installed,
                 "http_configured": bool(self.videochat_endpoint) if self.videochat_backend == "http" else None,
             },
             "models": {
@@ -237,7 +256,7 @@ class Settings:
             candidate_gap_sec=_env_float("PPE_CANDIDATE_GAP_SEC", 0.8),
             resolution_grace_sec=_env_float("PPE_RESOLUTION_GRACE_SEC", 1.5),
             compliant_min_detected_ratio=_env_float("PPE_COMPLIANT_MIN_DETECTED_RATIO", 0.5),
-            videochat_backend=_env_str("PPE_VIDEOCHAT3_BACKEND", "disabled"),
+            videochat_backend=_env_str("PPE_VIDEOCHAT3_BACKEND", "auto"),
             videochat_model_id=_env_str("PPE_VIDEOCHAT3_MODEL", "MCG-NJU/VideoChat3-4B"),
             videochat_endpoint=_env_str("PPE_VIDEOCHAT3_ENDPOINT"),
             videochat_api_key=_env_str("PPE_VIDEOCHAT3_API_KEY"),
@@ -248,6 +267,11 @@ class Settings:
             videochat_max_clip_sec=_env_float("PPE_VIDEOCHAT3_MAX_CLIP_SEC", 6.0),
             videochat_clip_lead_sec=_env_float("PPE_VIDEOCHAT3_CLIP_LEAD_SEC", 0.75),
             videochat_clip_tail_sec=_env_float("PPE_VIDEOCHAT3_CLIP_TAIL_SEC", 0.75),
+            videochat_model_dir=Path(_env_str("PPE_VIDEOCHAT3_MODEL_DIR", str(models_dir / DEFAULT_VIDEOCHAT_DIR))),
+            videochat_device=_env_str("PPE_VIDEOCHAT3_DEVICE", "AUTO"),
+            sop_sample_fps=_env_float("PPE_SOP_SAMPLE_FPS", 1.6),
+            sop_segment_frames=_env_int("PPE_SOP_SEGMENT_FRAMES", 16),
+            sop_tokens_per_clip=_env_int("PPE_SOP_TOKENS_PER_CLIP", 260),
             cors_origins=[o.strip() for o in origins_raw.split(",") if o.strip()],
             frontend_dir=Path(_env_str("PPE_FRONTEND_DIR", str(BACKEND_DIR.parent / "frontend" / "dist"))),
         )

@@ -46,10 +46,11 @@ export const apiPut = (path, payload) => apiRequest(path, 'PUT', payload)
 export const apiPatch = (path, payload) => apiRequest(path, 'PATCH', payload)
 export const apiDelete = (path) => apiRequest(path, 'DELETE')
 
-export function uploadVideo(file, onProgress) {
+export function uploadVideo(file, onProgress, sopSection) {
   return new Promise((resolve, reject) => {
     const form = new FormData()
     form.append('file', file)
+    if (sopSection) form.append('sop_section', sopSection)
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/videos/upload')
     xhr.responseType = 'text'

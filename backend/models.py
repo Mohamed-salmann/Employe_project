@@ -306,3 +306,58 @@ class Alert(Base):
     @property
     def is_high_confidence(self) -> bool:
         return self.severity == "high"
+
+
+class SopAnalysis(Base):
+    """VideoChat3 analysis of one uploaded video against one SOP section."""
+
+    __tablename__ = "sop_analyses"
+
+    job_id = Column(String(32), ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    section_id = Column(String(4), nullable=False)
+    status = Column(String(20), nullable=False, default="queued")  # queued|processing|completed|failed
+    segments = Column(JSON, nullable=True)  # per-segment activity text and raw model probabilities
+    model_info = Column(JSON, nullable=True)
+    summary = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class SopStepResult(Base):
+    """Outcome of one SOP check for one video."""
+
+    __tablename__ = "sop_step_results"
+    __table_args__ = (UniqueConstraint("job_id", "check_id", name="uq_sop_result_job_check"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(String(32), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    check_id = Column(String(40), nullable=False)
+    position = Column(Integer, nullable=False, default=0)
+    status = Column(String(20), nullable=False, default="PENDING")  # COMPLIANT|NON_COMPLIANT|NOT_VERIFIABLE|PENDING
+    source = Column(String(12), nullable=False, default="none")  # visual | external | none
+    observed_activity = Column(Text, nullable=True)
+    reason = Column(Text, nullable=True)
+    timestamp_sec = Column(Float, nullable=True)
+    end_sec = Column(Float, nullable=True)
+    evidence_path = Column(String(255), nullable=True)
+    confidence = Column(Float, nullable=True)
+    model_result = Column(JSON, nullable=True)  # video-only result, kept when a person overrides it
+    verified_note = Column(Text, nullable=True)
+    verified_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class SopAlert(Base):
+    """One alert per violated SOP check and video."""
+
+    __tablename__ = "sop_alerts"
+    __table_args__ = (UniqueConstraint("job_id", "check_id", name="uq_sop_alert_job_check"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    job_id = Column(String(32), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    check_id = Column(String(40), nullable=False)
+    review_status = Column(String(20), nullable=False, default="pending")  # pending|confirmed|dismissed
+    review_notes = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utcnow)

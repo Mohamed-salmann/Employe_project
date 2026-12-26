@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -50,6 +53,31 @@ class Database:
         import models  # noqa: F401  (registers ORM tables on Base.metadata)
 
         Base.metadata.create_all(self.engine)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
+        """Bring tables created by an older version up to date (additive only).
+
+        ``create_all`` never alters existing tables, so a database created before
+        a nullable column was introduced would fail on every INSERT.
+        """
+        inspector = inspect(self.engine)
+        quote = self.engine.dialect.identifier_preparer.quote
+        for table in Base.metadata.sorted_tables:
+            existing = {column["name"] for column in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in existing:
+                    continue
+                if not column.nullable:
+                    raise RuntimeError(
+                        f"Database table '{table.name}' lacks required column '{column.name}'; it needs a manual migration."
+                    )
+                column_type = column.type.compile(self.engine.dialect)
+                with self.engine.begin() as connection:
+                    connection.execute(
+                        text(f"ALTER TABLE {quote(table.name)} ADD COLUMN {quote(column.name)} {column_type}")
+                    )
+                logger.warning("Database upgraded: added %s.%s", table.name, column.name)
 
     def session(self):
         return self.SessionLocal()

@@ -1,7 +1,9 @@
 import { Clock, History, ShieldAlert } from 'lucide-react'
 import { formatConfidence, ppeLabel, reviewTone, videoChatMeta } from '../format.js'
 
-export default function IncidentHistory({ alerts, onSelectAlert }) {
+export default function IncidentHistory({ alerts, jobs = [], onSelectAlert }) {
+  const videoNames = Object.fromEntries(jobs.map((job) => [job.id, job.original_filename]))
+
   return (
     <section className="panel history-panel">
       <div className="panel-header">
@@ -10,7 +12,7 @@ export default function IncidentHistory({ alerts, onSelectAlert }) {
             <History size={18} /> Incident History
           </h2>
           <p className="panel-sub">
-            One row per confirmed PPE violation, newest first.
+            Confirmed PPE violations from all videos, newest first.
           </p>
         </div>
         <span className="count-pill">{alerts.length} record{alerts.length === 1 ? '' : 's'}</span>
@@ -19,7 +21,7 @@ export default function IncidentHistory({ alerts, onSelectAlert }) {
       {alerts.length === 0 ? (
         <div className="empty-state compact">
           <Clock size={30} />
-          <strong>No incident history in this scope</strong>
+          <strong>No incident history yet</strong>
           <p>Confirmed PPE violations are stored with screenshots, clips and review state.</p>
         </div>
       ) : (
@@ -59,6 +61,7 @@ export default function IncidentHistory({ alerts, onSelectAlert }) {
                         <div>
                           <div className="mono strong">{alert.alert_id}</div>
                           <div className="muted small">{alert.sop_rule_code || '—'}</div>
+                          <div className="muted small">{videoNames[alert.job_id] || alert.job_id}</div>
                         </div>
                       </div>
                     </td>

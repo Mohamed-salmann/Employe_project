@@ -1,9 +1,13 @@
 import { Download, FileVideo, Video } from 'lucide-react'
 import { formatDuration } from '../format.js'
 
-export default function ProcessedVideoPanel({ processedVideo, selectedJob, activeJob }) {
-  const pending = activeJob && activeJob.status !== 'completed'
-  const videoUrl = processedVideo?.url || (pending ? activeJob?.preview_url : null)
+export default function ProcessedVideoPanel({ processedVideo: latestVideo, selectedJob, activeJob: runningJob, sopJobId }) {
+  // With one video selected, never show another video's output in its place.
+  const processedVideo = selectedJob && latestVideo?.job_id !== selectedJob.id ? null : latestVideo
+  const activeJob = selectedJob || runningJob
+  const pending = activeJob && ['queued', 'processing'].includes(activeJob.status)
+  const unprocessed = !processedVideo && selectedJob && !pending
+  const videoUrl = processedVideo?.url || (pending ? activeJob?.preview_url : unprocessed ? selectedJob.original_video_url : null)
   const originalUrl = processedVideo?.original_url || activeJob?.source_url || activeJob?.preview_url
 
   return (
@@ -14,7 +18,11 @@ export default function ProcessedVideoPanel({ processedVideo, selectedJob, activ
             <Video size={18} /> Processed Video
           </h2>
           <p className="panel-sub">
-            Annotated H.264 output: employee boxes, tracking IDs, PPE status and SOP compliance overlays.
+            {processedVideo && processedVideo.job_id === sopJobId
+              ? 'This video was compared with the SOP. PPE detection was not run on it.'
+              : unprocessed
+              ? `Original upload. Analysis ${selectedJob.status === 'failed' ? 'failed, so there is no annotated version' : 'has no annotated version'}.`
+              : 'Each person is outlined with their tracking ID and PPE status.'}
           </p>
         </div>
         {selectedJob && (

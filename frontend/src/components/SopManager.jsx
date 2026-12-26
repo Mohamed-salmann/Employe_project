@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Plus, Settings2, Trash2, X } from 'lucide-react'
+import { CheckCircle2, Pencil, Settings2, Trash2, X } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '../api.js'
 import { PPE_ITEMS, ppeLabel } from '../format.js'
+import UploadedSop from './UploadedSop.jsx'
 
 const EMPTY_RULE = {
   code: '',
@@ -149,9 +150,9 @@ export default function SopManager({ onChanged }) {
       <div className="panel-header">
         <div>
           <h2>
-            <Settings2 size={18} /> SOP Configuration
+            <Settings2 size={18} /> SOP and detection rules
           </h2>
-          <p className="panel-sub">Configure required PPE and designated zones. New jobs snapshot these rules.</p>
+          <p className="panel-sub">The uploaded SOP used for video comparison, and the rules of the separate PPE detector.</p>
         </div>
       </div>
 
@@ -161,9 +162,11 @@ export default function SopManager({ onChanged }) {
         </div>
       )}
 
+      <UploadedSop />
+
       <div className="sop-layout">
         <div className="sop-column">
-          <h3>SOP rules</h3>
+          <h3>PPE detector rules</h3>
           <form className="sop-form" onSubmit={submitRule}>
             <div className="form-grid">
               <label className="field">
@@ -245,7 +248,7 @@ export default function SopManager({ onChanged }) {
                     {rule.enabled ? 'enabled' : 'disabled'}
                   </span>
                   <button type="button" className="icon-btn" onClick={() => editRule(rule)} disabled={saving} title="Edit rule">
-                    <Plus size={14} />
+                    <Pencil size={14} />
                   </button>
                   <button type="button" className="icon-btn danger" onClick={() => deleteRule(rule)} disabled={saving} title="Delete rule">
                     <Trash2 size={14} />
@@ -253,6 +256,7 @@ export default function SopManager({ onChanged }) {
                 </div>
               </li>
             ))}
+            {rules.length === 0 && <li className="muted small">No PPE rules yet. Without a rule, PPE detection raises no alerts.</li>}
           </ul>
         </div>
 

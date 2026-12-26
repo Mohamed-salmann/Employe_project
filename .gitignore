@@ -6,3 +6,7 @@ __pycache__/
 .venv/
 venv/
 node_modules/
+
+# Local data: uploaded videos, evidence frames and databases stay on this computer
+backend/data/
+.claude/

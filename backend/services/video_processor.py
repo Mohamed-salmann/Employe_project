@@ -22,6 +22,8 @@ from typing import Iterator
 import cv2
 import numpy as np
 
+from services.hdr_video import TRC_HLG, TRC_PQ, transfer_characteristic, write_lut
+
 logger = logging.getLogger(__name__)
 
 SUPPORTED_VIDEO_EXTENSIONS: tuple[str, ...] = (".mp4", ".avi", ".mov")
@@ -232,7 +234,9 @@ class VideoProcessor:
         meta = VideoProcessor.probe(src)
         ext = (extension or src.suffix).lower()
         codec = (meta.codec or "").strip().lower()
-        if ext == ".mp4" and codec in {"h264", "avc1", "avc3"}:
+        trc = transfer_characteristic(src)
+        hdr = trc in {TRC_PQ, TRC_HLG}
+        if ext == ".mp4" and codec in {"h264", "avc1", "avc3"} and not hdr:
             return src
 
         ffmpeg = ffmpeg_binary()
@@ -246,20 +250,34 @@ class VideoProcessor:
             target_width -= 1
         target_width = max(2, target_width)
         target_fps = float(min(meta.fps, 30.0)) if meta.fps > 0 else 25.0
+        filters = f"fps={target_fps:.3f},scale={target_width}:-2"
+        lut: Path | None = None
+        if hdr:
+            # Tone-map HDR to SDR; a plain transcode would look washed out or clipped.
+            # The LUT is referenced by bare name because ffmpeg filters cannot take "C:\\".
+            lut = write_lut(out.parent / "hdr_to_sdr.cube", trc)
+            filters += (
+                f":in_color_matrix=bt2020,format=gbrp10le,lut3d=file={lut.name}:interp=tetrahedral,"
+                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+                "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+            )
         cmd = [
-            ffmpeg, "-y", "-loglevel", "error", "-i", str(src),
-            "-vf", f"fps={target_fps:.3f},scale={target_width}:-2",
+            ffmpeg, "-y", "-loglevel", "error", "-i", str(src.resolve()),
+            "-vf", filters,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
             "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart",
-            str(out),
+            str(out.resolve()),
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, cwd=str(out.parent))
             if result.returncode == 0 and out.exists() and out.stat().st_size > 0:
                 return out
             logger.warning("Original preview transcode failed (%s): %s", result.returncode, result.stderr[:500])
         except Exception as exc:  # pragma: no cover - environment dependent
             logger.warning("Original preview transcode error: %s", exc)
+        finally:
+            if lut is not None:
+                lut.unlink(missing_ok=True)
         return src if ext == ".mp4" else None
 
     # -------------------------------------------------------------- clip output
